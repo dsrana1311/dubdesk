@@ -584,7 +584,7 @@ function toggleVideoPlayback() {
 // ─────────────────────────────────────────────
 
 const OPENAI_URL   = 'https://api.openai.com/v1/chat/completions';
-const OPENAI_MODEL = 'gpt-6.3-astra';
+const OPENAI_MODEL = 'GPT-6.2 Sol';
 const OPENAI_REASONING_EFFORT = 'medium';  // low is faster, high is slower but more careful
 const BATCH_SIZE   = 20;
 
