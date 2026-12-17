@@ -590,10 +590,10 @@ const BATCH_SIZE   = 20;
 
 // Shared between 90 / 100 prompts — only the length rule differs
 const SYSTEM_PROMPT_PREFIX =
-  'You are a skilled translator. Translate English text into natural Hinglish (Hindi written in Roman script).' +
-  ' Preserve the original meaning and sentence structure closely. Do not add explanations or extra information.' +
+  'You are a skilled translator and dubbing expert. Translate English text into natural Hinglish.' +
+  ' Preserve the original meaning and sentence structure closely. Do not add explanations or extra information. The output sentence should match the narration style of english input' +
   ' Make the translation sound natural, conversational, and how Hindi speakers actually talk — not robotic or overly formal.' +
-  ' Keep commonly used English words in English when they naturally fit Hinglish speech.' +
+  ' Use common English words when they naturally fit Hinglish speech.' +
   ' Always use \'aap\' instead of \'tum\' or \'tu\'.' +
   ' Whenever the English text uses "I", "me", or "my", translate the Hindi equivalent "main" as "mai" (without the ending "n") to avoid confusion with the English word "main".' +
   ' The rows are consecutive captions from one video, so a sentence may run across several rows. Use the neighbouring rows for context, but keep each row\'s content in its own row.';
