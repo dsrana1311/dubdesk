@@ -130,9 +130,29 @@ function toSeconds(h, m, s, ms) {
 // RENDER CAPTION TABLE
 // ─────────────────────────────────────────────
 
+// Where the browser supports field-sizing (see .hinglish-textarea), CSS keeps each
+// box as tall as its text at any width. A fixed pixel height would override that
+// and cut off the last line as soon as the column got narrower.
+const CSS_SIZES_TEXTAREAS = CSS.supports('field-sizing', 'content');
+
 function autoResize(ta) {
-  ta.style.height = 'auto';
-  ta.style.height = ta.scrollHeight + 'px';
+  ta.style.height = '';
+  if (!CSS_SIZES_TEXTAREAS) ta.style.height = ta.scrollHeight + 'px';
+}
+
+// Other browsers need a re-measure whenever the text can wrap differently: when the
+// column changes width (pane drag, window resize, scrollbar) or the font arrives.
+if (!CSS_SIZES_TEXTAREAS) {
+  const refitAll = () =>
+    el.captionTable.querySelectorAll('.hinglish-textarea').forEach(autoResize);
+  let fittedWidth = 0;
+  new ResizeObserver(() => {
+    const width = el.captionTable.clientWidth;
+    if (width === fittedWidth) return;
+    fittedWidth = width;
+    refitAll();
+  }).observe(el.captionTable);
+  document.fonts.addEventListener('loadingdone', refitAll);
 }
 
 // The empty state's markup lives in index.html; keep a copy to restore it.
@@ -564,32 +584,45 @@ function toggleVideoPlayback() {
 // ─────────────────────────────────────────────
 
 const OPENAI_URL   = 'https://api.openai.com/v1/chat/completions';
-const OPENAI_MODEL = 'gpt-4.1';
+const OPENAI_MODEL = 'gpt-6.3-astra';
+const OPENAI_REASONING_EFFORT = 'medium';  // low is faster, high is slower but more careful
 const BATCH_SIZE   = 20;
 
-// Shared between 90 / 100 prompts — only one sentence differs (the length rule)
+// Shared between 90 / 100 prompts — only the length rule differs
 const SYSTEM_PROMPT_PREFIX =
   'You are a skilled translator. Translate English text into natural Hinglish (Hindi written in Roman script).' +
   ' Preserve the original meaning and sentence structure closely. Do not add explanations or extra information.' +
   ' Make the translation sound natural, conversational, and how Hindi speakers actually talk — not robotic or overly formal.' +
   ' Keep commonly used English words in English when they naturally fit Hinglish speech.' +
   ' Always use \'aap\' instead of \'tum\' or \'tu\'.' +
-  ' Whenever the English text uses "I", "me", or "my", translate the Hindi equivalent "main" as "mai" (without the ending "n") to avoid confusion with the English word "main".';
+  ' Whenever the English text uses "I", "me", or "my", translate the Hindi equivalent "main" as "mai" (without the ending "n") to avoid confusion with the English word "main".' +
+  ' The rows are consecutive captions from one video, so a sentence may run across several rows. Use the neighbouring rows for context, but keep each row\'s content in its own row.';
 
 const SYSTEM_PROMPT_SUFFIX =
-  ' Output must be concise, natural, coherent and should make sense while reading or listening, never robotic Hindi or over-paraphrased Hinglish.' +
+  ' Output must be natural, coherent and should make sense while reading or listening, never robotic Hindi or over-paraphrased Hinglish.' +
   ' Return only the translation inside the same <row_x>...</row_x> tags.';
+
+// The translation is dubbed into the same time slot, so length matters as much as
+// wording. translateBatch sends each row's target as a character count.
+function lengthRule(goal) {
+  return ` Length is a strict requirement, because each row is dubbed into a fixed time slot: every translation must be ${goal}.` +
+    ' TARGET_LENGTHS gives the target for each row in characters, counting spaces and punctuation.' +
+    ' Stay within 5% of the target, or within 3 characters for very short rows.' +
+    ' If a translation is too long, choose shorter words or a tighter phrasing; if it is too short, use a fuller natural phrasing.' +
+    ' Never drop meaning, add new information or pad with filler to reach the target.' +
+    ' Check the length of every row before answering, and do not output the lengths.';
+}
 
 // 100% prompt — used by bulk Translate and "Selected Cell 100%"
 const SYSTEM_PROMPT_100 =
   SYSTEM_PROMPT_PREFIX +
-  ' Keep the translation roughly the same length as the original, suitable for voiceover or dubbing.' +
+  lengthRule('the same length as the English original') +
   SYSTEM_PROMPT_SUFFIX;
 
 // 90% prompt — used by "Selected Cell 90%"
 const SYSTEM_PROMPT_90 =
   SYSTEM_PROMPT_PREFIX +
-  ' Keep the translation 90% of the original.' +
+  lengthRule('90% of the length of the English original') +
   SYSTEM_PROMPT_SUFFIX;
 
 async function translateAll() {
@@ -677,13 +710,18 @@ async function translateAll() {
  * Send a batch to OpenAI.
  * @param {Array<{text: string, excludeWords: string}>} items
  * @param {string} systemPrompt — defaults to the 100% prompt (used by bulk Translate)
+ * @param {number} lengthRatio — target length relative to the original (1 or 0.9)
  * @returns {Promise<string[]>} translations, one per item
  *
  * Mirrors the VBA macro: each item becomes <row_N>text [EXCLUDE_WORDS: ...]</row_N>
  * (the [EXCLUDE_WORDS: ...] suffix is only added if excludeWords is non-empty)
  */
-async function translateBatch(items, systemPrompt = SYSTEM_PROMPT_100) {
-  const userPrompt = items
+async function translateBatch(items, systemPrompt = SYSTEM_PROMPT_100, lengthRatio = 1) {
+  const targets = items
+    .map((item, i) => `row_${i + 1}: ${Math.round(item.text.trim().length * lengthRatio)}`)
+    .join('\n');
+
+  const rows = items
     .map((item, i) => {
       const n     = i + 1;
       const excl  = item.excludeWords && item.excludeWords.trim()
@@ -693,6 +731,8 @@ async function translateBatch(items, systemPrompt = SYSTEM_PROMPT_100) {
     })
     .join('\n');
 
+  const userPrompt = `TARGET_LENGTHS\n${targets}\n\n${rows}`;
+
   const res = await fetch(OPENAI_URL, {
     method: 'POST',
     headers: {
@@ -700,8 +740,8 @@ async function translateBatch(items, systemPrompt = SYSTEM_PROMPT_100) {
       'Authorization': `Bearer ${state.apiKey}`,
     },
     body: JSON.stringify({
-      model:       OPENAI_MODEL,
-      temperature: 0.7,
+      model:            OPENAI_MODEL,
+      reasoning_effort: OPENAI_REASONING_EFFORT,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user',   content: userPrompt },
@@ -744,9 +784,9 @@ function parseRowTags(raw, count) {
  * Mirrors VBA TranslateSelectedCells90percent / TranslateSelectedCells100percent (single-cell case).
  *
  * @param {number} mode — 90 or 100
- *   - 100: uses the "roughly the same length, suitable for voiceover" prompt
+ *   - 100: uses the same-length prompt
  *          and supports the per-row Exclude Words input ([EXCLUDE_WORDS: ...])
- *   - 90:  uses the "Keep the translation 90% of the original" prompt
+ *   - 90:  uses the 90%-length prompt
  *          and ignores Exclude Words (matches the VBA which doesn't read Column D)
  */
 async function retranslateSelected(mode) {
@@ -781,6 +821,7 @@ async function retranslateSelected(mode) {
         excludeWords: isMode90 ? '' : (cap.excludeWords || ''),
       }],
       systemPrompt,
+      isMode90 ? 0.9 : 1,
     );
 
     const result = translations[0];
