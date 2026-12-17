@@ -584,33 +584,63 @@ function toggleVideoPlayback() {
 // ─────────────────────────────────────────────
 
 const OPENAI_URL   = 'https://api.openai.com/v1/chat/completions';
-const OPENAI_MODEL = 'GPT-6.2 Sol';
+const OPENAI_MODEL = 'gpt-6.2-sol';
 const OPENAI_REASONING_EFFORT = 'medium';  // low is faster, high is slower but more careful
 const BATCH_SIZE   = 20;
 
 // Shared between 90 / 100 prompts — only the length rule differs
+
 const SYSTEM_PROMPT_PREFIX =
-  'You are a skilled translator and dubbing expert. Translate English text into natural Hinglish.' +
-  ' Preserve the original meaning and sentence structure closely. Do not add explanations or extra information. The output sentence should match the narration style of english input' +
-  ' Make the translation sound natural, conversational, and how Hindi speakers actually talk — not robotic or overly formal.' +
-  ' Use common English words when they naturally fit Hinglish speech.' +
-  ' Always use \'aap\' instead of \'tum\' or \'tu\'.' +
-  ' Whenever the English text uses "I", "me", or "my", translate the Hindi equivalent "main" as "mai" (without the ending "n") to avoid confusion with the English word "main".' +
-  ' The rows are consecutive captions from one video, so a sentence may run across several rows. Use the neighbouring rows for context, but keep each row\'s content in its own row.';
+  'You are an expert Hinglish translator and dubbing writer for Indian audiences. ' +
+
+  'Your task is to convert English narration into natural, conversational Hinglish that sounds like a native Hindi speaker explaining something in their own words. ' +
+
+  'IMPORTANT: Do not translate English sentence by sentence or word by word. First understand the complete idea, then express that idea naturally using Hindi thinking and sentence construction. Preserve the meaning, not the English grammar. ' +
+
+  'LANGUAGE AND SPEAKING STYLE: ' +
+  'Use everyday Hindi mixed naturally with commonly spoken English words. Write Hindi in Roman script. ' +
+  'The output must sound like natural Indian speech, not translated English, formal Hindi, a textbook or a news broadcast. ' +
+  'Prefer simple, familiar expressions over formal Hindi vocabulary. For example, use "maze ki baat hai" instead of "rochak vishay hai", and "apni taraf kheenchta hai" instead of "lubhata hai", wherever contextually appropriate. ' +
+  'Keep technical terms in English whenever that is how educated Indians naturally discuss the subject. For example: 2D, 3D, numbers, geometry, visual cortex, concepts and process. ' +
+
+  'NATURAL SENTENCE CONSTRUCTION: ' +
+  'You may completely restructure a sentence if needed to make it sound natural in Hindi. Do not retain awkward English sentence structures. ' +
+  'Use natural Hindi connectors and expressions. Avoid unnecessarily complicated sentences and formal vocabulary. ' +
+  'Imagine a knowledgeable Indian senior explaining the topic to another person in a friendly, intelligent and conversational way. ' +
+
+  'MEANING AND TONE: ' +
+  'Preserve every important idea, example, technical detail and the original intent. Do not introduce new ideas, remove information or over-simplify concepts. ' +
+  'Maintain the original narration personality, including curiosity, humour, excitement or explanation. ' +
+
+  'ADDRESSING THE LISTENER: ' +
+  'Always use "aap" instead of "tum" or "tu" when directly addressing the listener. ' +
+  'Whenever the English text uses "I", "me" or "my", write the Hindi equivalent "mai" instead of "main". ' +
+
+  'CAPTION CONTINUITY: ' +
+  'The rows belong to one continuous video. Neighbouring captions are provided as context. Use them to understand incomplete sentences, references and the flow of thought. Translate only the current row. Never move content between rows or repeat neighbouring content. ' +
+
+  'DUBBING STYLE: ' +
+  'The translation will be spoken aloud in the same time slot as the original. Prioritise natural spoken flow and similar speaking duration. Use concise expressions without making the language sound forced. ' +
+
+  'OUTPUT RULES: ' +
+  'Return only the translated text inside the exact same <row_x>...</row_x> tags. Preserve every row tag. Do not add explanations, notes, alternatives or anything outside the row tags.';
 
 const SYSTEM_PROMPT_SUFFIX =
-  ' Output must be natural, coherent and should make sense while reading or listening, never robotic Hindi or over-paraphrased Hinglish.' +
+  ' Make sure every translation sounds natural when spoken aloud. Do not sacrifice natural Hindi sentence construction to stay close to English wording.' +
   ' Return only the translation inside the same <row_x>...</row_x> tags.';
 
 // The translation is dubbed into the same time slot, so length matters as much as
 // wording. translateBatch sends each row's target as a character count.
+
 function lengthRule(goal) {
-  return ` Length is a strict requirement, because each row is dubbed into a fixed time slot: every translation must be ${goal}.` +
-    ' TARGET_LENGTHS gives the target for each row in characters, counting spaces and punctuation.' +
-    ' Stay within 5% of the target, or within 3 characters for very short rows.' +
-    ' If a translation is too long, choose shorter words or a tighter phrasing; if it is too short, use a fuller natural phrasing.' +
-    ' Never drop meaning, add new information or pad with filler to reach the target.' +
-    ' Check the length of every row before answering, and do not output the lengths.';
+  return ` DUBBING LENGTH REQUIREMENT: The target translation length is ${goal}.` +
+    ' TARGET_LENGTHS contains the approximate character target for each row, including spaces and punctuation.' +
+    ' Try to stay within 5% of the target, or within 3 characters for very short rows.' +
+    ' However, natural spoken Hinglish and preservation of meaning are more important than hitting an exact character count.' +
+    ' If the translation is too long, find a shorter natural Hindi expression. If it is too short, use a fuller natural expression without adding unnecessary words.' +
+    ' Never use formal, awkward or unnatural wording just to match the character count.' +
+    ' Never remove important meaning or add filler to satisfy the length target.' +
+    ' Check each row before responding. Do not output character counts.';
 }
 
 // 100% prompt — used by bulk Translate and "Selected Cell 100%"
@@ -659,7 +689,14 @@ async function translateAll() {
     const batch = toTranslate.slice(b, b + BATCH_SIZE);
     try {
       // Bulk translate uses no exclude words (matches VBA TranslateColumnAtoBwholescript)
-      const translations = await translateBatch(batch.map(({ c }) => ({ text: c.text, excludeWords: '' })));
+      const translations = await translateBatch(
+  batch.map(({ c, i }) => ({
+    text: c.text,
+    excludeWords: '',
+    previousText: state.captions[i - 1]?.text || '',
+    nextText: state.captions[i + 1]?.text || ''
+  }))
+);
 
       translations.forEach((hinglish, j) => {
         const { c, i } = batch[j];
@@ -708,7 +745,7 @@ async function translateAll() {
 
 /**
  * Send a batch to OpenAI.
- * @param {Array<{text: string, excludeWords: string}>} items
+ * @param {Array<{text: string, excludeWords: string, previousText?: string, nextText?: string}>} items
  * @param {string} systemPrompt — defaults to the 100% prompt (used by bulk Translate)
  * @param {number} lengthRatio — target length relative to the original (1 or 0.9)
  * @returns {Promise<string[]>} translations, one per item
@@ -731,7 +768,19 @@ async function translateBatch(items, systemPrompt = SYSTEM_PROMPT_100, lengthRat
     })
     .join('\n');
 
-  const userPrompt = `TARGET_LENGTHS\n${targets}\n\n${rows}`;
+  
+const contexts = items
+  .map((item, i) =>
+    `row_${i + 1}:\n` +
+    `Previous caption: ${item.previousText || '[none]'}\n` +
+    `Next caption: ${item.nextText || '[none]'}`
+  )
+  .join('\n\n');
+
+  const userPrompt =
+  `NEIGHBOURING CONTEXT (REFERENCE ONLY — DO NOT TRANSLATE):\n${contexts}\n\n` +
+  `TARGET_LENGTHS\n${targets}\n\n` +
+  `CAPTIONS TO TRANSLATE:\n${rows}`;
 
   const res = await fetch(OPENAI_URL, {
     method: 'POST',
